@@ -1,37 +1,69 @@
-const { getSockets, connectSockets, restartSockets, isDown } = require('./utils/ws/sockets');
-// const { wakeUpRecaptchaApi } = require('./utils/recaptcha');
+require('dotenv').config();
+require('node:dns').setDefaultResultOrder('ipv4first');
 
-getSockets().then(async sockets => {
-    // await wakeUpRecaptchaApi();
-    connectSockets(sockets);
-    setInterval(async () => {
-        let newSockets;
+const { getSockets, connectSockets, restartSockets, isDown } = require('./utils/ws/sockets');
+const { resolveMode } = require('./utils/mode');
+
+async function main() {
+    const mode = resolveMode();
+    const sockets = {};
+    const app = require('./app')(sockets);
+    const port = process.env.PORT ?? 3000;
+    const server = app.listen(port, '0.0.0.0', () => {
+        console.log(`API running on port ${port} in ${mode.mode} mode`);
+    });
+
+    async function refresh() {
+        let next;
         try {
-            newSockets = await getSockets();
+            next = await getSockets(mode);
         } catch (error) {
             console.log(`### network config not refreshed: ${error.message} ###`);
             return;
         }
-        // if (Object.keys(newSockets).some((serverHeader => !(serverHeader in sockets) || sockets[serverHeader].socket === null))) {
-        //     await wakeUpRecaptchaApi();
-        // }
-        for (const [serverHeader, socket] of Object.entries(newSockets)) {
-            if (!(serverHeader in sockets) || isDown(sockets[serverHeader])) {
-                socket.generation = sockets[serverHeader]?.generation ?? 0;
-                sockets[serverHeader] = socket;
+        for (const [zone, socket] of Object.entries(next)) {
+            if (!(zone in sockets) || isDown(sockets[zone])) {
+                socket.generation = sockets[zone]?.generation ?? 0;
+                sockets[zone] = socket;
                 socket.connect();
+                console.log(`### connecting ${zone} ###`);
             }
         }
-    }, 10 * 60 * 1000);
-    setInterval(async () => {
-        if (Object.values(sockets).some(isDown)) { 
-            process.exit(1);
-        } else {
-            // await wakeUpRecaptchaApi();
-            restartSockets(sockets);
+        if (Object.keys(sockets).length === 0) {
+            console.log('### no sockets configured; retrying in 10 minutes ###');
         }
+    }
+
+    await refresh();
+    connectSockets(sockets);
+    setInterval(refresh, 10 * 60 * 1000);
+
+    setInterval(() => {
+        if (Object.values(sockets).some(isDown)) {
+            console.log('### a socket is down; restarting process ###');
+            process.exit(1);
+        }
+        restartSockets(sockets);
     }, 24 * 60 * 60 * 1000);
-    const app = require('./app')(sockets);
-    const PORT = process.env.PORT ?? 3000;
-    app.listen(PORT, () => console.log(`API running on port ${PORT}`));
+
+    function shutdown(signal) {
+        console.log(`### received ${signal}; shutting down ###`);
+        for (const socket of Object.values(sockets)) {
+            try {
+                socket.disconnect(false);
+            } catch (error) {
+                // Ignore shutdown errors.
+            }
+        }
+        server.close(() => process.exit(0));
+        setTimeout(() => process.exit(0), 5000).unref();
+    }
+
+    process.on('SIGTERM', () => shutdown('SIGTERM'));
+    process.on('SIGINT', () => shutdown('SIGINT'));
+}
+
+main().catch((error) => {
+    console.error(error);
+    process.exit(1);
 });

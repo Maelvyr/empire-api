@@ -9,7 +9,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // login(account) -> { status: 'ok' | 'banned' | 'missing' | 'cooldown' | 'other', seconds, gdpr }, and its registration,
 // register(account) -> { status: 'refused', reason } | { status: 'registered' } (log in on a new connection) | a login outcome.
 class ZoneSocket {
-    constructor(url, serverHeader, username, password) {
+    constructor(url, serverHeader, username, password, autoRegister = true) {
         this.url = url;
         this.serverHeader = serverHeader;
         this.username = username;
@@ -23,6 +23,7 @@ class ZoneSocket {
         this.search = null;
         this.attempt = 0;
         this.registering = false;
+        this.autoRegister = autoRegister !== false;
     }
 
     // Every connect() is a new attempt: callbacks of an older socket or timer check it and leave the newer one alone.
@@ -80,6 +81,10 @@ class ZoneSocket {
             await this.socket.waitForXmlResponse("sys", "roundTripRes", "1")
 
             let outcome = await this.login(account);
+            if (!this.autoRegister && (outcome.status === 'missing' || outcome.status === 'banned')) {
+                console.log(`### socket ${this.serverHeader}: ${outcome.status} with auto-registration disabled; parking ###`);
+                return this.park();
+            }
             // After a short ban, a next account that is missing or answers anything unexpected: wait the ban out.
             if (outcome.status === 'missing' || (outcome.status === 'other' && this.search?.shortBanEnd !== undefined)) {
                 if (this.search?.shortBanEnd !== undefined) {

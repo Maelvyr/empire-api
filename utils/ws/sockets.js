@@ -1,8 +1,9 @@
 const { XMLParser } = require('fast-xml-parser');
+const { resolveMode } = require('../mode');
 const { GgeSocket } = require('./ggeSocket');
 const { E4kSocket } = require('./e4kSocket');
 
-async function getGgeSockets() {
+async function getGgeSockets(mode) {
     const sockets = {};
     const networksIds = [1, 5, 11, 26, 34, 39, 64, 65, 68];
 
@@ -13,8 +14,10 @@ async function getGgeSockets() {
             data.network.instances.instance = [data.network.instances.instance];
         }
         for (const server of data.network.instances.instance) {
-            if (server.zone != "EmpireEx_23") {
-                const socket = new GgeSocket(`wss://${server.server}:443`, server.zone, process.env.USERNAME, process.env.PASSWORD, networkId, server['@_value']);
+            if (server.zone != "EmpireEx_23" && (!mode.dedicated || server.zone === mode.zone)) {
+                const username = process.env.GGE_USERNAME || process.env.USERNAME;
+                const password = process.env.GGE_PASSWORD || process.env.PASSWORD;
+                const socket = new GgeSocket(`wss://${server.server}:443`, server.zone, username, password, networkId, server['@_value'], mode.autoRegister);
                 sockets[server.zone] = socket;
             }
         }
@@ -22,7 +25,8 @@ async function getGgeSockets() {
     return sockets;
 }
 
-async function getE4kSockets() {
+async function getE4kSockets(mode) {
+    if (mode.dedicated) return {};
     const sockets = {};
     const networksIds = [72, 77];
 
@@ -33,15 +37,17 @@ async function getE4kSockets() {
             data.network.instances.instance = [data.network.instances.instance];
         }
         for (const server of data.network.instances.instance) {
-            const socket = new E4kSocket(`tcp://${server.server}:443`, server.zone, process.env.USERNAME, process.env.PASSWORD);
+            const username = process.env.GGE_USERNAME || process.env.USERNAME;
+            const password = process.env.GGE_PASSWORD || process.env.PASSWORD;
+            const socket = new E4kSocket(`tcp://${server.server}:443`, server.zone, username, password, mode.autoRegister);
             sockets[server.zone] = socket;
         }
     }
     return sockets;
 }
 
-async function getSockets() {
-    return { ...await getGgeSockets(), ...await getE4kSockets() };
+async function getSockets(mode = resolveMode()) {
+    return { ...await getGgeSockets(mode), ...await getE4kSockets(mode) };
 }
 
 function connectSockets(sockets) {

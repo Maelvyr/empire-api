@@ -1,8 +1,8 @@
 const { ZoneSocket } = require('./zoneSocket');
 
 class GgeSocket extends ZoneSocket {
-    constructor(url, serverHeader, username, password, networkId, instance) {
-        super(url, serverHeader, username, password);
+    constructor(url, serverHeader, username, password, networkId, instance, autoRegister = true) {
+        super(url, serverHeader, username, password, autoRegister);
         this.networkId = networkId;
         this.instance = instance;
     }
