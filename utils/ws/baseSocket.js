@@ -160,9 +160,28 @@ class BaseSocket {
         errors.slice(errors.length - waiting.length).forEach((error, i) => this._resolve(waiting[i], error));
     }
 
+    // GGE does not always echo the request parameters in a successful response. If no waiter matches the
+    // payload exactly, resolve the oldest waiter for the same command. Errors keep the stricter path above.
+    _findMessage(response) {
+        const exact = this.messages.find(msg => this._matches(msg, response));
+        if (exact) return exact;
+        if (response.type === 'json' && response.payload.status !== 0) return undefined;
+        return this.messages.find((message) => {
+            if (message.type === 'any') return true;
+            if (response.type === 'json' && message.type === 'json') {
+                return message.conditions.command === response.payload.command;
+            }
+            if (response.type === 'xml' && message.type === 'xml') {
+                return message.conditions.t === response.payload.t &&
+                    message.conditions.action === response.payload.action;
+            }
+            return false;
+        });
+    }
+
     _processResponse(response) {
         console.log(`Processing response: ${JSON.stringify(response)}`);
-        const message = this.messages.find(msg => this._matches(msg, response));
+        const message = this._findMessage(response);
         if (message) {
             this._resolve(message, response);
         } else if (response.type === 'json' && response.payload.status !== 0 && response.payload.data === null) {
