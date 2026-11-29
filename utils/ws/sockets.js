@@ -1,159 +1,53 @@
 const { XMLParser } = require('fast-xml-parser');
+const { resolveMode } = require('../mode');
 const { GgeSocket } = require('./ggeSocket');
 const { E4kSocket } = require('./e4kSocket');
 
-function envList(name, fallback) {
-    return String(process.env[name] || fallback || '')
-        .split(',')
-        .map((value) => value.trim())
-        .filter(Boolean);
-}
-
-function envBool(name, fallback = false) {
-    const raw = process.env[name];
-    if (raw === undefined) return fallback;
-    return ['1', 'true', 'yes', 'on'].includes(String(raw).trim().toLowerCase());
-}
-
-function wantedZones() {
-    return envList('GGE_ZONES', process.env.GGE_ZONE || 'EmpireEx_25');
-}
-
-function allServersEnabled() {
-    return envBool('GGE_ALL_SERVERS', false) || wantedZones().includes('*');
-}
-
-function credentials() {
-    const username = process.env.GGE_USERNAME;
-    const password = process.env.GGE_PASSWORD;
-    if (!username || !password) {
-        throw new Error('GGE_USERNAME and GGE_PASSWORD are required');
-    }
-    return { username, password };
-}
-
-async function getGgeSockets() {
-    const wanted = wantedZones();
-    const allServers = allServersEnabled();
-    const { username, password } = credentials();
+async function getGgeSockets(mode) {
     const sockets = {};
+    const networksIds = [1, 5, 11, 26, 34, 39, 64, 65, 68];
 
-    // EN: Optional fixed URL: skips the network XML lookup. Useful when the
-    //     player only needs one known server (HIS1 / EmpireEx_25). In
-    //     all-servers mode the XML lookup is required.
-    // ES: URL fija opcional: evita buscar en los XML de red. Util cuando
-    //     solo se necesita un servidor conocido (HIS1 / EmpireEx_25). En
-    //     modo todos-los-servidores se usa la busqueda por XML.
-    const serverUrl = allServers ? '' : String(process.env.GGE_SERVER_URL || '').trim();
-    if (serverUrl) {
-        for (const zone of wanted) {
-            sockets[zone] = new GgeSocket(
-                serverUrl,
-                zone,
-                username,
-                password,
-                Number(process.env.GGE_NETWORK_ID || 0)
-            );
+    for (const networkId of networksIds) {
+        const response = await fetch(`https://media.goodgamestudios.com/games-config/network/12/live/${networkId}.xml`, { signal: AbortSignal.timeout(60 * 1000) });
+        const data = new XMLParser({ ignoreAttributes: false }).parse(await response.text());
+        if (!Array.isArray(data.network.instances.instance)) {
+            data.network.instances.instance = [data.network.instances.instance];
         }
-        return sockets;
-    }
-
-    const networkIds = envList('GGE_NETWORK_IDS', '1,5,11,26,34,39,64,65,68')
-        .map(Number)
-        .filter(Number.isFinite);
-
-    for (const networkId of networkIds) {
-        let response;
-        try {
-            response = await fetch(
-                `https://media.goodgamestudios.com/games-config/network/12/live/${networkId}.xml`,
-                { signal: AbortSignal.timeout(60 * 1000) }
-            );
-        } catch (error) {
-            console.log(`### network ${networkId} config failed: ${error.message} ###`);
-            continue;
-        }
-        if (!response.ok) {
-            console.log(`### network ${networkId} config HTTP ${response.status} ###`);
-            continue;
-        }
-
-        const data = new XMLParser().parse(await response.text());
-        if (!data?.network?.instances?.instance) continue;
-
-        const instances = Array.isArray(data.network.instances.instance)
-            ? data.network.instances.instance
-            : [data.network.instances.instance];
-
-        for (const server of instances) {
-            if (!allServers && !wanted.includes(server.zone)) continue;
-            sockets[server.zone] = new GgeSocket(
-                `wss://${server.server}:443`,
-                server.zone,
-                username,
-                password,
-                networkId
-            );
-        }
-    }
-
-    if (Object.keys(sockets).length === 0) {
-        console.log(`### no socket found for zone(s): ${wanted.join(', ')} ###`);
-    }
-    return sockets;
-}
-
-async function getE4kSockets() {
-    // EN: E4K is disabled by default; HIS1 only needs the GGE socket.
-    // ES: E4K queda desactivado por defecto; HIS1 solo necesita el socket GGE.
-    if (!envBool('GGE_E4K', false)) return {};
-
-    const wanted = wantedZones();
-    const allServers = allServersEnabled();
-    const { username, password } = credentials();
-    const sockets = {};
-    const networkIds = envList('GGE_E4K_NETWORK_IDS', '72,77')
-        .map(Number)
-        .filter(Number.isFinite);
-
-    for (const networkId of networkIds) {
-        let response;
-        try {
-            response = await fetch(
-                `https://media.goodgamestudios.com/games-config/network/16/live/${networkId}.xml`,
-                { signal: AbortSignal.timeout(60 * 1000) }
-            );
-        } catch (error) {
-            console.log(`### E4K network ${networkId} config failed: ${error.message} ###`);
-            continue;
-        }
-        if (!response.ok) {
-            console.log(`### E4K network ${networkId} config HTTP ${response.status} ###`);
-            continue;
-        }
-
-        const data = new XMLParser().parse(await response.text());
-        if (!data?.network?.instances?.instance) continue;
-
-        const instances = Array.isArray(data.network.instances.instance)
-            ? data.network.instances.instance
-            : [data.network.instances.instance];
-
-        for (const server of instances) {
-            if (!allServers && !wanted.includes(server.zone)) continue;
-            sockets[server.zone] = new E4kSocket(
-                `tcp://${server.server}:443`,
-                server.zone,
-                username,
-                password
-            );
+        for (const server of data.network.instances.instance) {
+            if (server.zone != "EmpireEx_23" && (!mode.dedicated || server.zone === mode.zone)) {
+                const username = process.env.GGE_USERNAME || process.env.USERNAME;
+                const password = process.env.GGE_PASSWORD || process.env.PASSWORD;
+                const socket = new GgeSocket(`wss://${server.server}:443`, server.zone, username, password, networkId, server['@_value'], mode.autoRegister);
+                sockets[server.zone] = socket;
+            }
         }
     }
     return sockets;
 }
 
-async function getSockets() {
-    return { ...(await getGgeSockets()), ...(await getE4kSockets()) };
+async function getE4kSockets(mode) {
+    if (mode.dedicated) return {};
+    const sockets = {};
+    const networksIds = [72, 77];
+
+    for (const networkId of networksIds) {
+        const response = await fetch(`https://media.goodgamestudios.com/games-config/network/16/live/${networkId}.xml`, { signal: AbortSignal.timeout(60 * 1000) });
+        const data = new XMLParser().parse(await response.text());
+        if (!Array.isArray(data.network.instances.instance)) {
+            data.network.instances.instance = [data.network.instances.instance];
+        }
+        for (const server of data.network.instances.instance) {
+            const username = process.env.GGE_USERNAME || process.env.USERNAME;
+            const password = process.env.GGE_PASSWORD || process.env.PASSWORD;
+            const socket = new E4kSocket(`tcp://${server.server}:443`, server.zone, username, password, mode.autoRegister);
+            sockets[server.zone] = socket;
+        }
+    }
+    return sockets;
+}
+
+async function getSockets(mode = resolveMode()) {
+    return { ...await getGgeSockets(mode), ...await getE4kSockets(mode) };
 }
 
 function connectSockets(sockets) {
@@ -168,9 +62,15 @@ function restartSockets(sockets) {
     }
 }
 
+// A parked zone (account banned, or no account could be registered) is not down: retrying every 10 min or restarting
+// the whole API cannot fix it; the daily restart tries it again.
+function isDown(socket) {
+    return socket.socket === null && !socket.parked;
+}
+
 module.exports = {
     getSockets,
     connectSockets,
     restartSockets,
-    wantedZones,
+    isDown
 };

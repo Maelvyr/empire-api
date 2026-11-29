@@ -1,51 +1,45 @@
-require('node:dns').setDefaultResultOrder('ipv4first');
 require('dotenv').config();
+require('node:dns').setDefaultResultOrder('ipv4first');
 
-const { getSockets, restartSockets } = require('./utils/ws/sockets');
+const { getSockets, connectSockets, restartSockets, isDown } = require('./utils/ws/sockets');
+const { resolveMode } = require('./utils/mode');
 
 async function main() {
-    // EN: Start the HTTP API before the game login so Render's health check
-    //     and the tracker's /status polling work during cold starts.
-    // ES: Arrancar la API HTTP antes del login del juego para que el health
-    //     check de Render y el polling de /status funcionen en cold starts.
+    const mode = resolveMode();
     const sockets = {};
     const app = require('./app')(sockets);
-    const PORT = process.env.PORT ?? 3000;
-    const server = app.listen(PORT, '0.0.0.0', () => {
-        console.log(`API running on port ${PORT}`);
+    const port = process.env.PORT ?? 3000;
+    const server = app.listen(port, '0.0.0.0', () => {
+        console.log(`API running on port ${port} in ${mode.mode} mode`);
     });
 
-    let refreshing = false;
-
     async function refresh() {
-        if (refreshing) return;
-        refreshing = true;
+        let next;
         try {
-            const next = await getSockets();
-            for (const [zone, socket] of Object.entries(next)) {
-                if (!(zone in sockets) || sockets[zone].socket === null) {
-                    sockets[zone] = socket;
-                    socket.connect();
-                    console.log(`### connecting ${zone} ###`);
-                }
-            }
-            if (Object.keys(sockets).length === 0) {
-                console.log('### no sockets configured yet; retrying in 10 minutes ###');
-            }
+            next = await getSockets(mode);
         } catch (error) {
-            console.log(`### socket refresh failed: ${error.message} ###`);
-        } finally {
-            refreshing = false;
+            console.log(`### network config not refreshed: ${error.message} ###`);
+            return;
+        }
+        for (const [zone, socket] of Object.entries(next)) {
+            if (!(zone in sockets) || isDown(sockets[zone])) {
+                socket.generation = sockets[zone]?.generation ?? 0;
+                sockets[zone] = socket;
+                socket.connect();
+                console.log(`### connecting ${zone} ###`);
+            }
+        }
+        if (Object.keys(sockets).length === 0) {
+            console.log('### no sockets configured; retrying in 10 minutes ###');
         }
     }
 
     await refresh();
+    connectSockets(sockets);
     setInterval(refresh, 10 * 60 * 1000);
 
     setInterval(() => {
-        const zones = Object.keys(sockets);
-        if (!zones.length) return;
-        if (Object.values(sockets).some((socket) => socket.socket === null)) {
+        if (Object.values(sockets).some(isDown)) {
             console.log('### a socket is down; restarting process ###');
             process.exit(1);
         }

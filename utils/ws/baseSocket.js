@@ -1,18 +1,6 @@
 const { Event } = require('../event');
 const { compareNestedHeaders } = require('../nestedHeaders');
 
-function debugEnabled() {
-    return String(process.env.GGE_DEBUG || '').trim() === '1';
-}
-
-function redact(value) {
-    return String(value)
-        .replace(/("PW"\s*:\s*")[^"]*(")/gi, '$1***$2')
-        .replace(/("RCT"\s*:\s*")[^"]*(")/gi, '$1***$2')
-        .replace(/("token"\s*:\s*")[^"]*(")/gi, '$1***$2')
-        .replace(/("access_token"\s*:\s*")[^"]*(")/gi, '$1***$2');
-}
-
 class BaseSocket {
     constructor(serverHeader, onSend = null, onOpen = null, onMessage = null, onError = null, onClose = null) {
         this.serverHeader = serverHeader;
@@ -24,6 +12,7 @@ class BaseSocket {
         this.opened = new Event();
         this.closed = new Event();
         this.messages = [];
+        this.unmatchedErrors = [];
     }
 
     _onOpen() {
@@ -32,13 +21,7 @@ class BaseSocket {
     }
 
     async _onMessage(message) {
-        let response;
-        try {
-            response = await this.parseResponse(message);
-        } catch (error) {
-            if (debugEnabled()) console.log(`Unparseable message: ${redact(message).slice(0, 500)}`);
-            return;
-        }
+        const response = await this.parseResponse(message);
         this._processResponse(response);
         if (this.onMessage) this.onMessage(message);
     }
@@ -63,9 +46,7 @@ class BaseSocket {
 
     send(data) {
         if (this.onSend) this.onSend(data);
-        if (debugEnabled()) {
-            console.log(`Sending data: ${redact(data).slice(0, 2000)}`);
-        }
+        console.log(`Sending data: ${data.replace(/"PW":"(?:[^"\\]|\\.)*"/g, '"PW":"***"')}`);
         this._send(data);
     }
 
@@ -94,8 +75,11 @@ class BaseSocket {
         const message = { type, conditions, response: null, event };
         this.messages.push(message);
         const result = await event.wait(timeout);
-        this.messages = this.messages.filter((msg) => msg !== message);
-        if (!result) throw new Error('Timeout waiting for response');
+        if (!result) {
+            this.messages = this.messages.filter(msg => msg !== message);
+            if (type === 'json') this._assignErrors(conditions.command);
+            throw new Error('Timeout waiting for response');
+        }
         return message.response;
     }
 
@@ -120,96 +104,71 @@ class BaseSocket {
     async parseResponse(response) {
         if (response.startsWith('<')) {
             const parsed = /<msg t='(.*?)'><body action='(.*?)' r='(.*?)'>(.*?)<\/body><\/msg>/.exec(response);
-            if (!parsed) {
-                return { type: 'raw', payload: { raw: response } };
-            }
             return {
                 type: 'xml',
                 payload: {
                     t: parsed[1],
                     action: parsed[2],
                     r: parsed[3],
-                    data: parsed[4],
-                },
+                    data: parsed[4]
+                }
             };
-        }
-
-        const parsed = response.split('%').filter(Boolean);
-        const payload = {
-            command: parsed[1],
-            status: +parsed[3],
-            data: parsed.length > 4 ? parsed.slice(4).join('%') : null,
-        };
-        if (payload.data && payload.data.startsWith('{')) {
-            try {
+        } else {
+            const parsed = response.split('%').filter(Boolean);
+            const payload = {
+                command: parsed[1],
+                status: +parsed[3],
+                data: parsed.length > 4 ? parsed.slice(4).join('%') : null
+            };
+            if (payload.data && payload.data.startsWith('{')) {
                 payload.data = JSON.parse(payload.data);
-            } catch (error) {
-                // Keep the raw string if the payload is not valid JSON.
             }
+            return { type: 'json', payload };
         }
-        return { type: 'json', payload };
     }
 
     _matches(message, response) {
-        if (message.type === 'any') return false;
-        if (response.type === 'json' && message.type === 'json') {
-            return (
+        if (message.type === 'any') return true;
+        return (response.type === 'json' && message.type === 'json' &&
                 message.conditions.command === response.payload.command &&
                 (message.conditions.data === false ||
                     (message.conditions.data === true && response.payload.data !== null) ||
                     message.conditions.data === response.payload.data ||
                     (typeof response.payload.data === 'object' &&
                         typeof message.conditions.data === 'object' &&
-                        compareNestedHeaders(message.conditions.data, response.payload.data)))
-            );
-        }
-        if (response.type === 'xml' && message.type === 'xml') {
-            return (
+                        compareNestedHeaders(message.conditions.data, response.payload.data)))) ||
+            (response.type === 'xml' && message.type === 'xml' &&
                 message.conditions.t === response.payload.t &&
                 message.conditions.action === response.payload.action &&
-                message.conditions.r === response.payload.r
-            );
-        }
-        return false;
+                message.conditions.r === response.payload.r);
     }
 
-    _findMessage(response) {
-        const exact = this.messages.find((message) => this._matches(message, response));
-        if (exact) return exact;
+    _resolve(message, response) {
+        this.messages = this.messages.filter(msg => msg !== message);
+        message.response = response;
+        message.event.set();
+    }
 
-        // EN: GGE responses do not always echo the request parameters. For a
-        //     command with no exact match, resolve the oldest waiter for the
-        //     same command (FIFO). This keeps gaa/ksc/gpi working.
-        // ES: Las respuestas de GGE no siempre repiten los parametros del
-        //     request. Si no hay match exacto, resolvemos el waiter mas viejo
-        //     del mismo comando (FIFO). Asi funcionan gaa/ksc/gpi.
-        return this.messages.find((message) => {
-            if (message.type === 'any') return true;
-            if (response.type === 'json' && message.type === 'json') {
-                return message.conditions.command === response.payload.command;
-            }
-            if (response.type === 'xml' && message.type === 'xml') {
-                return (
-                    message.conditions.t === response.payload.t &&
-                    message.conditions.action === response.payload.action
-                );
-            }
-            return false;
-        });
+    // The game answers errors with only the command and a status (e.g. %xt%hgh%1%21%), nothing to match on.
+    // They wait until no other request of that command can still get a matching reply, then go out in order:
+    // an error never takes the place of a success, and errors left with no request waiting are dropped.
+    _assignErrors(command) {
+        const waiting = this.messages.filter(msg => msg.type === 'json' && msg.conditions.command === command);
+        const errors = this.unmatchedErrors.filter(error => error.payload.command === command);
+        if (errors.length === 0 || errors.length < waiting.length) return;
+        this.unmatchedErrors = this.unmatchedErrors.filter(error => error.payload.command !== command);
+        errors.slice(errors.length - waiting.length).forEach((error, i) => this._resolve(waiting[i], error));
     }
 
     _processResponse(response) {
-        const message = this._findMessage(response);
-        if (!message) return;
-        if (debugEnabled()) {
-            const command =
-                response.type === 'json'
-                    ? `${response.payload.command} status=${response.payload.status}`
-                    : `${response.payload.t}/${response.payload.action}`;
-            console.log(`Response: ${command}`);
+        console.log(`Processing response: ${JSON.stringify(response)}`);
+        const message = this.messages.find(msg => this._matches(msg, response));
+        if (message) {
+            this._resolve(message, response);
+        } else if (response.type === 'json' && response.payload.status !== 0 && response.payload.data === null) {
+            this.unmatchedErrors.push(response);
         }
-        message.response = response;
-        message.event.set();
+        if (response.type === 'json') this._assignErrors(response.payload.command);
     }
 }
 

@@ -4,7 +4,7 @@ const { setNestedValue } = require('./utils/nestedHeaders');
 
 const SECRET = String(process.env.API_PATH_SECRET || '').trim();
 const API_KEY = String(process.env.API_KEY || '').trim();
-const TIMEOUT = Number(process.env.GGE_RESPONSE_TIMEOUT_MS || 10000);
+const TIMEOUT = Number(process.env.GGE_RESPONSE_TIMEOUT_MS || 1000);
 const CONFIGURED_ZONES = String(process.env.GGE_ZONES || process.env.GGE_ZONE || 'EmpireEx_25')
     .split(',')
     .map((zone) => zone.trim())
@@ -80,12 +80,6 @@ function commandFromFrame(frame) {
 
 function sendError(res, error, server, command) {
     const message = error?.message || String(error);
-    if (/Timeout/i.test(message)) {
-        return res.status(504).json({ error: 'Timeout', server, command });
-    }
-    if (/not connected/i.test(message)) {
-        return res.status(503).json({ error: 'Server not connected', server, command });
-    }
     return res.status(400).json({ error: message || 'Invalid command or headers', server, command });
 }
 
