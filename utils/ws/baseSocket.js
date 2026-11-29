@@ -50,6 +50,10 @@ class BaseSocket {
         this._send(data);
     }
 
+    sendRaw(data) {
+        this.send(data);
+    }
+
     _sendCommandMessage(data) {
         this.send(`%${data.join('%')}%`);
     }
@@ -87,6 +91,10 @@ class BaseSocket {
         return this._waitForResponse('xml', { t, action, r }, timeout);
     }
 
+    waitForAnyResponse(timeout = 5000) {
+        return this._waitForResponse('any', {}, timeout);
+    }
+
     raiseForStatus(response, expectedStatus = 0) {
         if (response.type === 'json' && response.payload.status !== expectedStatus) {
             throw new Error(`Unexpected status: ${response.payload.status}`);
@@ -120,6 +128,7 @@ class BaseSocket {
     }
 
     _matches(message, response) {
+        if (message.type === 'any') return true;
         return (response.type === 'json' && message.type === 'json' &&
                 message.conditions.command === response.payload.command &&
                 (message.conditions.data === false ||
