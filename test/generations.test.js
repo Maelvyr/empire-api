@@ -11,8 +11,8 @@ limits.registrationGapMs = 0;
 limits.probePauseMs = 20;
 limits.perDay = 100;
 
-const e4k = async (t, fake, zone) => {
-    const socket = quiet(new E4kSocket(fake.url, zone, 'user', 'secret'));
+const e4k = async (t, fake, zone, autoRegister = true) => {
+    const socket = quiet(new E4kSocket(fake.url, zone, 'user', 'secret', autoRegister));
     t.after(() => socket.disconnect(false));
     await socket.connect();
     return socket;
@@ -293,4 +293,29 @@ test('a derived account logs in and registers with its own device id', async (t)
         ['core_reg', derived],
         ['core_lga', derived],
     ]);
+});
+
+
+test('dedicated mode parks a missing account without registering', async (t) => {
+    const zone = 'DedicatedMissing';
+    const fake = await fakeE4kServer(new Map());
+    t.after(() => fake.server.close());
+    const socket = await e4k(t, fake, zone, false);
+    assert.equal(socket.parked, true);
+    assert.equal(socket.connected.isSet, false);
+    assert.equal(fake.stats.registrations, 0);
+    assert.deepEqual(fake.stats.requests.filter((r) => r.command === 'core_lga').map((r) => generationOf(zone, r.name)), [0]);
+});
+
+test('dedicated mode parks a banned account without probing another generation', async (t) => {
+    const zone = 'DedicatedBanned';
+    const accounts = new Map([['user', { password: 'secret', banSeconds: LONG }]]);
+    const fake = await fakeE4kServer(accounts);
+    t.after(() => fake.server.close());
+    const socket = await e4k(t, fake, zone, false);
+    assert.equal(socket.parked, true);
+    assert.equal(socket.connected.isSet, false);
+    assert.equal(socket.generation, 0);
+    assert.equal(fake.stats.registrations, 0);
+    assert.deepEqual(fake.stats.requests.filter((r) => r.command === 'core_lga').map((r) => generationOf(zone, r.name)), [0]);
 });
