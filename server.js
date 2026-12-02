@@ -1,7 +1,7 @@
 require('dotenv').config();
 require('node:dns').setDefaultResultOrder('ipv4first');
 
-const { getSockets, connectSockets, restartSockets, isDown } = require('./utils/ws/sockets');
+const { getSockets, restartSockets, isDown } = require('./utils/ws/sockets');
 const { resolveMode } = require('./utils/mode');
 
 async function main() {
@@ -35,7 +35,6 @@ async function main() {
     }
 
     await refresh();
-    connectSockets(sockets);
     setInterval(refresh, 10 * 60 * 1000);
 
     setInterval(() => {
