@@ -139,6 +139,9 @@ class ZoneSocket {
             } else if (this.registering) {
                 this.park();
             } else {
+                if (outcome.code !== undefined) {
+                    console.log(`### socket ${this.serverHeader}: login refused with status ${outcome.code} (${JSON.stringify(outcome.data)}) ###`);
+                }
                 this.disconnect(false);
             }
         } catch (error) {

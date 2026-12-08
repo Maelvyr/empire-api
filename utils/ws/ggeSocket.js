@@ -18,7 +18,7 @@ class GgeSocket extends ZoneSocket {
         if (status === 27) return { status: 'banned', seconds: data?.RS, gdpr: data?.GDPR };
         if (status === 453) return { status: 'cooldown', seconds: data?.CD || 60 };
         if (status === 21) return { status: 'missing' };
-        return { status: 'other' };
+        return { status: 'other', code: status, data };
     }
 
     // Registration goes over HTTP; the login then happens on a new connection.

@@ -101,3 +101,13 @@ for (const [gdpr, zone, instance] of [[1, 'EmpireEx_7', '7'], [true, 'EmpireEx_8
     assert.equal(socket.connected.isSet, true);
     assert.equal(socket.generation, 1);
 });
+
+test('GGE: unknown login status keeps the raw code for diagnostics', async () => {
+    const socket = new GgeSocket('ws://127.0.0.1:1', 'EmpireEx_1', 'user', 'secret', 1, '1', false);
+    socket.socket = {
+        sendJsonCommand() {},
+        waitForJsonResponse: async () => ({ payload: { status: 555, data: { reason: 'probe' } } }),
+    };
+    const outcome = await socket.login({ username: 'user', password: 'secret', aid: '1' });
+    assert.deepEqual(outcome, { status: 'other', code: 555, data: { reason: 'probe' } });
+});
